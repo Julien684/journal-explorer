@@ -395,67 +395,99 @@ pub fn spawn_boot_analysis(sudo: bool, password: Option<String>, tx: Sender<UiMs
     });
 }
 
-/// Liste les conteneurs Docker (`docker ps -a`).
+// ---------------------------------------------------------------------------
+// Docker : détection d'un refus d'accès et élévation automatique via sudo
+// ---------------------------------------------------------------------------
+
+/// Message affiché quand Docker exige les droits root et qu'aucun mot de passe
+/// n'a été saisi dans le champ de l'en-tête.
+const DOCKER_NEEDS_ROOT: &str = "Docker nécessite les droits root : saisissez le mot de passe sudo dans le champ en haut de la fenêtre, puis relancez.";
+
+/// Vrai si la sortie d'erreur traduit un accès refusé au démon Docker.
+fn docker_permission_denied(stderr: &str) -> bool {
+    let s = stderr.to_ascii_lowercase();
+    s.contains("permission denied")
+        || s.contains("cannot connect to the docker daemon")
+        || s.contains("impossible de se connecter au démon docker")
+}
+
+/// Exécute `docker <args>`, avec ou sans sudo.
+fn run_docker(
+    args: &[String],
+    use_sudo: bool,
+    password: Option<&str>,
+    timeout: Duration,
+) -> Result<CmdOut, String> {
+    if use_sudo {
+        let pw = password.unwrap_or("");
+        let mut cmd = sudo_cmd("docker", args, pw);
+        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+        feed_password(&mut child, pw);
+        reader_drain_out(&mut child, timeout)
+    } else {
+        let mut cmd = Command::new("docker");
+        cmd.args(args);
+        run(&mut cmd, timeout)
+    }
+}
+
+/// Lance Docker et, si l'appel non privilégié est refusé pour permission,
+/// réessaie AUTOMATIQUEMENT avec sudo en réutilisant le mot de passe déjà
+/// saisi dans l'en-tête. L'utilisateur n'a donc pas à cocher « sudo » avant de
+/// découvrir l'erreur `permission denied`.
+fn docker_with_auto_sudo(
+    args: &[String],
+    sudo: bool,
+    password: Option<String>,
+    timeout: Duration,
+) -> Result<CmdOut, String> {
+    let pw = password.filter(|p| !p.trim().is_empty());
+    let mut out = run_docker(args, sudo, pw.as_deref(), timeout)?;
+    if !sudo && out.code != 0 && docker_permission_denied(&out.stderr) {
+        if let Some(p) = pw.as_deref() {
+            out = run_docker(args, true, Some(p), timeout)?;
+        }
+    }
+    Ok(out)
+}
+
+/// Liste les conteneurs Docker (`docker ps -a`), avec élévation automatique.
 pub fn spawn_docker_list(sudo: bool, password: Option<String>, tx: Sender<UiMsg>) {
     std::thread::spawn(move || {
         let args = docker::build_docker_ps_args();
-        let out = if sudo {
-            let pw = password.unwrap_or_default();
-            let mut cmd = sudo_cmd("docker", &args, &pw);
-            cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-            match cmd.spawn() {
-                Ok(mut child) => {
-                    feed_password(&mut child, &pw);
-                    let o = reader_drain_out(&mut child, Duration::from_secs(30)).unwrap_or(
-                        CmdOut { stdout: String::new(), stderr: String::new(), code: -1 },
-                    );
-                    let (so, se) = (o.stdout, o.stderr);
-                    if se.trim().starts_with("Cannot connect") || se.contains("permission denied")
-                    {
-                        let _ = tx.send(UiMsg::Error(format!(
-                            "Docker : {}. Vérifiez que le démon tourne ou activez « sudo ».",
-                            se.trim()
-                        )));
-                        return;
-                    }
-                    so
-                }
-                Err(e) => {
-                    let _ = tx.send(UiMsg::Error(format!("Docker : {e}")));
+        let pw_empty = password
+            .as_deref()
+            .map(|p| p.trim().is_empty())
+            .unwrap_or(true);
+        let out = match docker_with_auto_sudo(&args, sudo, password, Duration::from_secs(30)) {
+            Ok(o) => {
+                if o.code != 0 {
+                    let msg = if docker_permission_denied(&o.stderr) && pw_empty {
+                        DOCKER_NEEDS_ROOT.to_string()
+                    } else if o.stderr.trim().is_empty() {
+                        format!("Docker : code {}", o.code)
+                    } else {
+                        format!("Docker : {}", o.stderr.trim())
+                    };
+                    let _ = tx.send(UiMsg::Error(msg));
                     return;
                 }
+                o.stdout
             }
-        } else {
-            let mut cmd = Command::new("docker");
-            cmd.args(&args);
-            match run(&mut cmd, Duration::from_secs(30)) {
-                Ok(o) => {
-                    if o.code != 0 {
-                        let _ = tx.send(UiMsg::Error(format!(
-                            "Docker : {}",
-                            if o.stderr.trim().is_empty() {
-                                format!("code {}", o.code)
-                            } else {
-                                o.stderr.trim().to_string()
-                            }
-                        )));
-                        return;
-                    }
-                    o.stdout
-                }
-                Err(e) => {
-                    let _ = tx.send(UiMsg::Error(format!(
-                        "Docker indisponible ({e}). Installez-le ou activez « sudo »."
-                    )));
-                    return;
-                }
+            Err(e) => {
+                let _ = tx.send(UiMsg::Error(format!(
+                    "Docker indisponible ({e}). Installez-le (paquet docker) et vérifiez qu'il est démarré."
+                )));
+                return;
             }
         };
         let _ = tx.send(UiMsg::DockerContainers(docker::parse_docker_ps(&out)));
     });
 }
 
-/// Charge les logs d'un conteneur (`docker logs --tail N`).
+/// Charge les logs d'un conteneur (`docker logs --tail N`), avec élévation
+/// automatique si le socket Docker exige les droits root.
 pub fn spawn_docker_logs(
     container: String,
     tail: i32,
@@ -467,59 +499,62 @@ pub fn spawn_docker_logs(
 ) {
     std::thread::spawn(move || {
         let args = docker::build_docker_logs_args(&container, tail, timestamps, previous);
-        let out = if sudo {
-            let pw = password.unwrap_or_default();
-            let mut cmd = sudo_cmd("docker", &args, &pw);
-            cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-            match cmd.spawn() {
-                Ok(mut child) => {
-                    feed_password(&mut child, &pw);
-                    let o = reader_drain_out(&mut child, Duration::from_secs(60)).unwrap_or(
-                        CmdOut { stdout: String::new(), stderr: String::new(), code: -1 },
-                    );
-                    let mut so = o.stdout;
-                    let se = o.stderr;
-                    // docker logs écrit les logs du conteneur sur stdout ET stderr.
-                    if !se.is_empty() {
-                        if !so.is_empty() {
-                            so.push('\n');
-                        }
-                        so.push_str(&se);
-                    }
-                    so
-                }
-                Err(e) => {
-                    let _ = tx.send(UiMsg::Error(format!("Docker logs : {e}")));
+        let pw_empty = password
+            .as_deref()
+            .map(|p| p.trim().is_empty())
+            .unwrap_or(true);
+        let out = match docker_with_auto_sudo(&args, sudo, password, Duration::from_secs(60)) {
+            Ok(o) => {
+                if o.code != 0 && o.stdout.trim().is_empty()
+                    && docker_permission_denied(&o.stderr)
+                    && pw_empty
+                {
+                    let _ = tx.send(UiMsg::Error(DOCKER_NEEDS_ROOT.to_string()));
                     return;
                 }
+                let mut so = o.stdout;
+                // docker logs écrit les logs du conteneur sur stdout ET stderr.
+                if !o.stderr.is_empty() {
+                    if !so.is_empty() {
+                        so.push('\n');
+                    }
+                    so.push_str(&o.stderr);
+                }
+                if so.trim().is_empty() && o.code != 0 {
+                    let _ = tx.send(UiMsg::Error(format!("Docker logs : code {}", o.code)));
+                    return;
+                }
+                so
             }
-        } else {
-            let mut cmd = Command::new("docker");
-            cmd.args(&args);
-            match run(&mut cmd, Duration::from_secs(60)) {
-                Ok(o) => {
-                    let mut so = o.stdout;
-                    if !o.stderr.is_empty() {
-                        if !so.is_empty() {
-                            so.push('\n');
-                        }
-                        so.push_str(&o.stderr);
-                    }
-                    if so.trim().is_empty() && o.code != 0 {
-                        let _ = tx.send(UiMsg::Error(format!(
-                            "Docker logs : code {}",
-                            o.code
-                        )));
-                        return;
-                    }
-                    so
-                }
-                Err(e) => {
-                    let _ = tx.send(UiMsg::Error(format!("Docker logs : {e}")));
-                    return;
-                }
+            Err(e) => {
+                let _ = tx.send(UiMsg::Error(format!("Docker logs : {e}")));
+                return;
             }
         };
         let _ = tx.send(UiMsg::DockerLogs(out));
     });
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn docker_permission_denied_recognises_socket_refusals() {
+        assert!(docker_permission_denied(
+            "permission denied while trying to connect to the docker API at unix:///var/run/docker.sock"
+        ));
+        assert!(docker_permission_denied(
+            "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?"
+        ));
+        assert!(docker_permission_denied(
+            "Got permission denied while trying to connect to the Docker daemon socket"
+        ));
+    }
+
+    #[test]
+    fn docker_permission_denied_ignores_other_errors() {
+        assert!(!docker_permission_denied("no such container: abc"));
+        assert!(!docker_permission_denied(""));
+        assert!(!docker_permission_denied("Error response from daemon: Conflict"));
+    }
 }

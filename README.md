@@ -28,6 +28,17 @@ Explorateur graphique des journaux d'un système Linux, écrit en **Rust** avec 
 - Liste des conteneurs (`docker ps -a`), nombre de lignes, horodatage, logs précédents (`--previous`), option sudo.
 - Message clair si Docker est absent ou si le démon ne répond pas.
 
+## Nouveautés
+
+### 1.0.1
+- **Docker** : élévation automatique. Si `docker` répond `permission denied` (socket
+  réservé à root) et qu'un mot de passe sudo est saisi en haut de la fenêtre, la
+  commande est relancée avec `sudo` — sans avoir à cocher « sudo » au préalable.
+  Sans mot de passe, un message explicite indique quoi faire au lieu de l'erreur brute.
+
+### 1.0.0
+- Version initiale.
+
 ## Compilation
 
 Prérequis : Rust stable, Qt6 (Core, Gui, Widgets, DBus) et les en-têtes de développement Qt6.
@@ -40,7 +51,7 @@ cargo build --release
 ## Installation (binaire précompilé)
 
 ```bash
-curl -L -o journal-explorer https://depoa.julien68.fr/Linuxon/journal-explorer/releases/download/v1.0.0/journal-explorer-1.0.0-x86_64-linux-gnu
+curl -L -o journal-explorer https://depoa.julien68.fr/Linuxon/journal-explorer/releases/download/v1.0.1/journal-explorer-1.0.1-x86_64-linux-gnu
 chmod +x journal-explorer
 ./journal-explorer
 ```

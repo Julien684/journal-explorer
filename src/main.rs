@@ -196,6 +196,20 @@ impl Ui {
         }
     }
 
+    /// Mot de passe saisi dans l'en-tête, s'il est non vide.
+    ///
+    /// Sert à l'élévation automatique de Docker : si `docker` répond
+    /// `permission denied`, le worker réessaie avec sudo en réutilisant ce mot
+    /// de passe, sans que l'utilisateur ait eu à cocher « sudo » d'abord.
+    fn header_password(&self) -> Option<String> {
+        let pw = line(self.pw_sudo.get());
+        if pw.trim().is_empty() {
+            None
+        } else {
+            Some(pw)
+        }
+    }
+
     fn rebuild_journal_table(&self) {
         let entries = self.j_rows.borrow();
         let table = self.j_table.borrow();
@@ -817,7 +831,7 @@ fn build_ui(tx: Sender<UiMsg>, rx: Receiver<UiMsg>) -> (MainWindow, Rc<Ui>, Vec<
                     }
                 };
                 u.set_status("Liste des conteneurs Docker…");
-                worker::spawn_docker_list(sudo, password, u.tx.clone());
+                worker::spawn_docker_list(sudo, password.or_else(|| u.header_password()), u.tx.clone());
             })
             .build();
         drow1_h.add(btn);
@@ -853,7 +867,7 @@ fn build_ui(tx: Sender<UiMsg>, rx: Receiver<UiMsg>) -> (MainWindow, Rc<Ui>, Vec<
                 let previous = checked(u.d_previous);
                 u.set_status("Chargement des logs Docker…");
                 set_text_edit(&u.d_logs, "");
-                worker::spawn_docker_logs(cid, tail, timestamps, previous, sudo, password, u.tx.clone());
+                worker::spawn_docker_logs(cid, tail, timestamps, previous, sudo, password.or_else(|| u.header_password()), u.tx.clone());
             })
             .build();
         drow3_h.add(btn);
