@@ -51,12 +51,12 @@ cargo build --release
 ## Installation (binaire précompilé)
 
 ```bash
-curl -L -o journal-explorer https://depoa.julien68.fr/Linuxon/journal-explorer/releases/download/v1.0.1/journal-explorer-1.0.1-x86_64-linux-gnu
+curl -L -o journal-explorer https://github.com/Julien684/journal-explorer/releases/download/v1.0.1/journal-explorer-1.0.1-x86_64-linux-gnu
 chmod +x journal-explorer
 ./journal-explorer
 ```
 
-Le binaire est également attaché à la page des releases : <https://depoa.julien68.fr/Linuxon/journal-explorer/releases>.
+Le binaire est également attaché à la page des releases : <https://github.com/Julien684/journal-explorer/releases>.
 
 ## Lancement
 
