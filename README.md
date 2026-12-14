@@ -64,7 +64,7 @@ Le binaire est également attaché à la page des releases : <https://github.com
 ./target/release/journal-explorer
 ```
 
-Ou depuis un lanceur graphique : le fichier `journal-explorer.desktop` fournit une entrée de menu (catégorie Système).
+Le binaire est autonome et portable : aucun fichier d'installation n'est requis.
 
 Sans session graphique, un message explicite est affiché ; pour un test headless :
 
